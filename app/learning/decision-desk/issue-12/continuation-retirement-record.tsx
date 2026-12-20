@@ -5,7 +5,7 @@ import {KEY,evidenceAreas,gates,options,dispositions,empty,restoreState,persistS
 export function ContinuationRetirementRecord(){
  const [state,setState]=useState<State>(empty),[ready,setReady]=useState(false),[canPersist,setCanPersist]=useState(false),[message,setMessage]=useState("Your record stays in this browser.");
  useEffect(()=>{const t=setTimeout(()=>{try{setState(restoreState(localStorage));setCanPersist(true)}catch{setMessage("The saved record could not be restored. Export any new record before leaving.")}setReady(true)},0);return()=>clearTimeout(t)},[]);
- useEffect(()=>{if(ready&&canPersist)try{persistState(localStorage,state)}catch{setMessage("Browser storage is unavailable. Export the record before leaving.")}},[ready,canPersist,state]);
+ useEffect(()=>{let warning: ReturnType<typeof setTimeout>|undefined;if(ready&&canPersist)try{persistState(localStorage,state)}catch{warning=setTimeout(()=>setMessage("Browser storage is unavailable. Export the record before leaving."),0)}return()=>{if(warning!==undefined)clearTimeout(warning)}},[ready,canPersist,state]);
  const {filled,total,floor}=assessState(state);
  function download(){
   const content=exportRecord(state,new Date().toISOString());

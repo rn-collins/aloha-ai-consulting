@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
 import {KEY,empty,cellKeys,options,dispositions,normalizeState,restoreState,persistState,setMatrixChoice,setExplanation,assessState,exportRecord} from '../app/learning/decision-desk/issue-12/continuation-retirement-logic.ts';
 const storage=()=>{const entries=new Map();return {getItem:k=>entries.get(k)??null,setItem:(k,v)=>entries.set(k,v),removeItem:k=>entries.delete(k)}};
 const complete=()=>cellKeys.reduce((s,key)=>setMatrixChoice(s,key,options[0]),empty());
@@ -43,4 +44,33 @@ test('malformed saved JSON is not overwritten by restore, and component guards p
  const component=fs.readFileSync(new URL('../app/learning/decision-desk/issue-12/continuation-retirement-record.tsx',import.meta.url),'utf8');
  assert.ok(component.includes('if(ready&&canPersist)try{persistState'));assert.ok(component.includes('exportRecord(state,'));
  assert.ok(component.includes('setMatrixChoice(s,'));assert.ok(component.includes('setExplanation(s,'));
+});
+
+test('persistence effect writes immediately, defers failed-storage warning, and cancels stale warning',()=>{
+ const component=fs.readFileSync(new URL('../app/learning/decision-desk/issue-12/continuation-retirement-record.tsx',import.meta.url),'utf8');
+ const line=component.split('\n').find(value=>value.includes('},[ready,canPersist,state]);'));
+ assert.ok(line,'exact persistence effect found');
+ const body=line.trim().slice('useEffect(()=>{'.length,-'},[ready,canPersist,state]);'.length).replace('let warning: ReturnType<typeof setTimeout>|undefined','let warning');
+ const effect=(ready,canPersist,localStorage,state)=>{
+  const pending=new Map(),messages=[];let next=0;
+  const cleanup=vm.runInNewContext('(()=>{'+body+'})()',{
+   ready,canPersist,localStorage,state,persistState,
+   setMessage:message=>messages.push(message),
+   setTimeout:callback=>{const id=++next;pending.set(id,callback);return id;},
+   clearTimeout:id=>pending.delete(id)
+  });
+  return {messages,pending,cleanup,flush:()=>{for(const [id,cb] of pending){pending.delete(id);cb();}}};
+ };
+ const memory=storage(),state={...empty(),records:{system:'Fictional immediate persistence'}};
+ const success=effect(true,true,memory,state);
+ assert.deepEqual(restoreState(memory),normalizeState(state));
+ assert.equal(success.pending.size,0);
+ const blocked=effect(false,true,memory,empty());blocked.flush();assert.deepEqual(restoreState(memory),normalizeState(state));
+ const notAllowed=effect(true,false,memory,empty());notAllowed.flush();assert.deepEqual(restoreState(memory),normalizeState(state));
+ const failureStorage={...memory,setItem:()=>{throw Error('quota')}};
+ const failure=effect(true,true,failureStorage,state);
+ assert.equal(failure.messages.length,0);assert.equal(failure.pending.size,1);failure.flush();
+ assert.deepEqual(failure.messages,['Browser storage is unavailable. Export the record before leaving.']);
+ assert.equal(restoreState(memory).records.system,state.records.system);
+ const stale=effect(true,true,failureStorage,state);stale.cleanup();stale.flush();assert.equal(stale.messages.length,0);
 });
